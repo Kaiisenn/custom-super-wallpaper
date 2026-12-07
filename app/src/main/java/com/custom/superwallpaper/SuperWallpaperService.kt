@@ -1,6 +1,10 @@
 package com.custom.superwallpaper
 
-import android.content.*
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.MediaPlayer
 import android.os.Build
 import android.service.wallpaper.WallpaperService
@@ -12,13 +16,50 @@ class SuperWallpaperService : WallpaperService() {
     inner class VideoEngine : Engine() {
         private var mp: MediaPlayer? = null
         private var registered = false
+        private var hasPlayedSinceLock = false
+
+        private val keyguardManager by lazy {
+            getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        }
 
         private val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
-                    Intent.ACTION_USER_PRESENT -> mp?.apply { seekTo(0); start() }
-                    Intent.ACTION_SCREEN_OFF -> mp?.apply { if (isPlaying) pause(); seekTo(1) }
+                    Intent.ACTION_USER_PRESENT -> playUnlockAnimation()
+                    Intent.ACTION_SCREEN_OFF -> resetToStart()
                 }
+            }
+        }
+
+        private fun resetToStart() {
+            hasPlayedSinceLock = false
+            mp?.apply {
+                if (isPlaying) pause()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    seekTo(0L, MediaPlayer.SEEK_PREVIOUS_SYNC)
+                } else {
+                    seekTo(0)
+                }
+            }
+        }
+
+        private fun playUnlockAnimation() {
+            if (!hasPlayedSinceLock) {
+                hasPlayedSinceLock = true
+                mp?.start()
+            }
+        }
+
+        override fun onVisibilityChanged(visible: Boolean) {
+            super.onVisibilityChanged(visible)
+            if (visible) {
+                if (keyguardManager.isKeyguardLocked) {
+                    resetToStart()
+                } else {
+                    playUnlockAnimation()
+                }
+            } else if (keyguardManager.isKeyguardLocked) {
+                resetToStart()
             }
         }
 
@@ -29,8 +70,9 @@ class SuperWallpaperService : WallpaperService() {
                 setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
                 isLooping = false
                 setVolume(0f, 0f)
-                seekTo(1)
             }
+            resetToStart()
+
             if (!registered) {
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_USER_PRESENT)
@@ -52,7 +94,10 @@ class SuperWallpaperService : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
-            if (registered) { unregisterReceiver(receiver); registered = false }
+            if (registered) {
+                unregisterReceiver(receiver)
+                registered = false
+            }
             mp?.release()
             mp = null
         }
